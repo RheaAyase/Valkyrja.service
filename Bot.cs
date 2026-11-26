@@ -128,7 +128,6 @@ namespace Valkyrja.service
 
 					dbContext.Dispose();
 
-					string[] temp = null;
 					double cpuUtil = 0; //%
 					double gpuUtil = 0; //%
 					double memUsed = 0; //GB
@@ -150,7 +149,6 @@ namespace Valkyrja.service
 						memUsed = 128 - double.Parse(pcpArray[1].Value) / 1048576; //GB
 						diskUtil = (double.Parse(pcpArray[2].Value) + double.Parse(pcpArray[3].Value) + double.Parse(pcpArray[4].Value) + double.Parse(pcpArray[5].Value) + double.Parse(pcpArray[6].Value) + double.Parse(pcpArray[7].Value) + double.Parse(pcpArray[8].Value)) / 1024; //MB/s
 						netUtil = double.Parse(pcpArray[14].Value) * 8 / 1048576; //Mbps
-						temp = Bash.Run("sensors | grep -E '(Tctl|Tccd1|Tccd2|temp1)' | awk '{print $2}'").Split('\n');
 						string cpuTempString = Bash.Run("sensors | grep -e 'Tctl' | awk '{print $2}' | grep -oP '\\d\\d'");
 						if( !string.IsNullOrEmpty(cpuTempString) )
 							cpuTemp = double.Parse(cpuTempString);
@@ -163,7 +161,6 @@ namespace Valkyrja.service
 						string vramUsedString = Bash.Run("nvidia-smi | grep -oP '\\d+(?=MiB\\s*/)'");
 						if( !string.IsNullOrEmpty(vramUsedString) )
 							vramUsed = double.Parse(vramUsedString);
-						string latencyCloudflareString = Bash.Run("ping -nc 1 1.1.1.1 | grep time= | awk '{ print $7 }'");
 						latencyCloudflare = this.PingMs("1.1.1.1");
 						latencyGoogle = this.PingMs("4.2.2.4");
 						latencyDiscord = this.PingMs("gateway.discord.gg");
@@ -208,12 +205,8 @@ namespace Valkyrja.service
 						message = "Server Status: <https://status.valkyrja.app>\n" +
 						          $"```md\n[         Last update ][ {Utils.GetTimestamp(DateTime.UtcNow)} ]\n" +
 						          $"[        Memory usage ][ {memUsed / 128.0f * 100:#00.00} % ({memUsed:000.00}/128 GB) ]\n" +
-						          $"[     CPU utilization ][ {(cpuUtil):#00.00} %                 ]\n" + (temp.Length < 3
-							          ? ""
-							          : (
-								          $"[       CPU Tctl Temp ][ {temp[this.Config.CpuTempIndex]}                 ]\n" +
-								          $"[      CPU Tccd1 Temp ][ {temp[this.Config.Ccd1TempIndex]}                 ]\n" +
-								          $"[      CPU Tccd2 Temp ][ {temp[this.Config.Ccd2TempIndex]}                 ]\n")) +
+						          $"[     CPU utilization ][ {(cpuUtil):#00.00} %                 ]\n" +
+								      $"[       CPU Tctl Temp ][ +{cpuTemp:#00.0}°C                 ]\n" +
 								      $"[          Tesla Temp ][ +{gpuTemp:#00.0}°C                 ]\n" +
 						          $"[          Tesla VRAM ][ {vramUsed / 16384.0f * 100:#00.00}% ({vramUsed/1024.0f:#00.00}/16GB)     ]\n" +
 						          $"[    Disk utilization ][ {diskUtil:#000.00} MB/s             ]\n" +
