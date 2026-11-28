@@ -144,8 +144,9 @@ namespace Valkyrja.service
 					{
 						string cpuUtilString = Bash.Run("{ head -1 /proc/stat; sleep 1; head -1 /proc/stat; } | awk '{i=$5; t=0; for(k=2;k<=9;k++) t+=$k} NR==1{i0=i;t0=t} NR==2{printf \"%.1f\", 100*(1-(i-i0)/(t-t0))}'");
 						cpuUtil = double.Parse(cpuUtilString); //%
+
 						string procMem = Bash.Run("cat /proc/meminfo | grep MemAvailable | grep -oP '\\d+'");
-						memUsed =  double.Parse(procMem) / 1048576; //GB
+						memUsed =  128.0 - double.Parse(procMem) / 1048576; //GB
 
 						string procDiskCurrent = Bash.Run("cat /proc/diskstats | grep -P '(sd[abcdef]|nvme)'");
 						netUtil = GetDiskMBps(this.ProcDiskOld, procDiskCurrent, deltaTime.TotalSeconds); //Mbps
