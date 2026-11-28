@@ -23,12 +23,14 @@ namespace Valkyrja.service
 		internal DiscordSocketClient Client = new DiscordSocketClient();
 		private readonly Config Config = Config.Load();
 		private readonly Regex RegexCommandParams = new Regex("\"[^\"]+\"|\\S+", RegexOptions.Compiled);
-		private readonly Regex RegexPcp = new Regex("\\d+\\.?\\d*", RegexOptions.Compiled);
 		private CancellationTokenSource MainUpdateCancel;
 		private Task MainUpdateTask;
 
 		private DateTime LastShardCleanupTime = DateTime.UtcNow;
 
+		DateTime FrameTimeOld = DateTime.UtcNow;
+		private string ProcNetOld = "";
+		private string ProcDiskOld = "";
 		private string RootRaidSync = "-1";
 		private string RootRaidFailedDrives = "-1";
 		private string DataRaidSync = "-1";
@@ -70,15 +72,11 @@ namespace Valkyrja.service
 			while( !this.MainUpdateCancel.IsCancellationRequested )
 			{
 				DateTime frameTime = DateTime.UtcNow;
+				TimeSpan deltaTime = frameTime - this.FrameTimeOld;
+				this.FrameTimeOld = frameTime;
 
 				try
 				{
-					// Prep monitoring data
-					//Task<PingReply> pingReplyVmF1 = pingVmF1.SendPingAsync("192.168.122.11", 1000);
-					//Task<PingReply> pingReplyVmR1 = pingVmR1.SendPingAsync("192.168.122.21", 1000);
-					string pcpRaw = Bash.Run("pmrep -s 2 kernel.cpu.util.idle mem.util.available disk.dev.total_bytes network.interface.total.bytes | tail -n 1");
-					MatchCollection pcpArray = this.RegexPcp.Matches(pcpRaw);
-
 					StringBuilder shards = new StringBuilder();
 					GlobalContext dbContext = GlobalContext.Create(this.Config.GetDbConnectionString());
 					foreach( Shard shard in dbContext.Shards )
@@ -146,12 +144,21 @@ namespace Valkyrja.service
 					{
 						string cpuUtilString = Bash.Run("{ head -1 /proc/stat; sleep 1; head -1 /proc/stat; } | awk '{i=$5; t=0; for(k=2;k<=9;k++) t+=$k} NR==1{i0=i;t0=t} NR==2{printf \"%.1f\", 100*(1-(i-i0)/(t-t0))}'");
 						cpuUtil = double.Parse(cpuUtilString); //%
-						memUsed = 128 - double.Parse(pcpArray[1].Value) / 1048576; //GB
-						diskUtil = (double.Parse(pcpArray[2].Value) + double.Parse(pcpArray[3].Value) + double.Parse(pcpArray[4].Value) + double.Parse(pcpArray[5].Value) + double.Parse(pcpArray[6].Value) + double.Parse(pcpArray[7].Value) + double.Parse(pcpArray[8].Value)) / 1024; //MB/s
-						netUtil = double.Parse(pcpArray[14].Value) * 8 / 1048576; //Mbps
+						string procMem = Bash.Run("cat /proc/meminfo | grep MemAvailable | grep -oP '\\d+'");
+						memUsed =  double.Parse(procMem) / 1048576; //GB
+
+						string procDiskCurrent = Bash.Run("cat /proc/diskstats | grep -P '(sd[abcdef]|nvme)'");
+						netUtil = GetDiskMBps(this.ProcDiskOld, procDiskCurrent, deltaTime.TotalSeconds); //Mbps
+						this.ProcDiskOld = procDiskCurrent;
+
+						string procNetCurrent = Bash.Run("cat /proc/net/dev | grep eth1");
+						netUtil = GetNetMbps(this.ProcNetOld, procNetCurrent, deltaTime.TotalSeconds); //Mbps
+						this.ProcNetOld = procNetCurrent;
+
 						string cpuTempString = Bash.Run("sensors | grep -e 'Tctl' | awk '{print $2}' | grep -oP '\\d\\d'");
 						if( !string.IsNullOrEmpty(cpuTempString) )
 							cpuTemp = double.Parse(cpuTempString);
+
 						string gpuTempString = Bash.Run("nvidia-smi | grep -oP '\\d\\dC' | grep -oP '\\d\\d'");
 						if( !string.IsNullOrEmpty(gpuTempString) )
 							gpuTemp = double.Parse(gpuTempString);
@@ -161,6 +168,7 @@ namespace Valkyrja.service
 						string vramUsedString = Bash.Run("nvidia-smi | grep -oP '\\d+(?=MiB\\s*/)'");
 						if( !string.IsNullOrEmpty(vramUsedString) )
 							vramUsed = double.Parse(vramUsedString);
+
 						latencyCloudflare = this.PingMs("1.1.1.1");
 						latencyGoogle = this.PingMs("4.2.2.4");
 						latencyDiscord = this.PingMs("gateway.discord.gg");
@@ -270,6 +278,61 @@ namespace Valkyrja.service
 				await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, (TimeSpan.FromSeconds(1f / this.Config.TargetFps) - (DateTime.UtcNow - frameTime)).TotalMilliseconds)));
 			}
 		}
+
+public static double GetDiskMBps(string procDiskOld, string procDiskCurrent, double deltaTime)
+{
+	if (deltaTime <= 0)
+		return 0;
+
+	var lineSep = new[] { '\n', '\r' };
+	var fieldSep = new[] { ' ', '\t' };
+
+	var oldSectors = new Dictionary<string, ulong>();
+	foreach (var line in procDiskOld.Split(lineSep, StringSplitOptions.RemoveEmptyEntries))
+	{
+		var f = line.Split(fieldSep, StringSplitOptions.RemoveEmptyEntries);
+		if (f.Length >= 10)
+			oldSectors[f[2]] = ulong.Parse(f[5]) + ulong.Parse(f[9]);
+	}
+
+	ulong deltaSectors = 0;
+	foreach (var line in procDiskCurrent.Split(lineSep, StringSplitOptions.RemoveEmptyEntries))
+	{
+		var f = line.Split(fieldSep, StringSplitOptions.RemoveEmptyEntries);
+		if (f.Length < 10)
+			continue;
+
+		ulong current = ulong.Parse(f[5]) + ulong.Parse(f[9]);
+		ulong old;
+		if (oldSectors.TryGetValue(f[2], out old) && current >= old)
+			deltaSectors += current - old; // skip devices that are new or were reset
+	}
+
+	return deltaSectors * 512.0 / 1e6 / deltaTime; // diskstats sectors are always 512 bytes
+}
+
+public static double GetNetMbps(string procNetOld, string procNetCurrent, double deltaTime)
+{
+	if (deltaTime <= 0)
+		return 0;
+
+	Func<string, ulong> totalBytes = text =>
+	{
+		int colon = text.IndexOf(':');
+		if (colon < 0)
+			return 0;
+
+		var f = text.Substring(colon + 1).Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+		return f.Length >= 9 ? ulong.Parse(f[0]) + ulong.Parse(f[8]) : 0; // rx bytes + tx bytes
+	};
+
+	ulong oldBytes = totalBytes(procNetOld);
+	ulong currentBytes = totalBytes(procNetCurrent);
+	if (currentBytes < oldBytes)
+		return 0;
+
+	return (currentBytes - oldBytes) * 8.0 / 1e6 / deltaTime;
+}
 
 		private double PingMs(string host)
 		{
