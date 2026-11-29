@@ -149,7 +149,7 @@ namespace Valkyrja.service
 						memUsed =  128.0 - double.Parse(procMem) / 1048576; //GB
 
 						string procDiskCurrent = Bash.Run("cat /proc/diskstats | grep -P '(sd[abcdef]|nvme)'");
-						netUtil = GetDiskMBps(this.ProcDiskOld, procDiskCurrent, deltaTime.TotalSeconds); //Mbps
+						diskUtil = GetDiskMBps(this.ProcDiskOld, procDiskCurrent, deltaTime.TotalSeconds); //Mbps
 						this.ProcDiskOld = procDiskCurrent;
 
 						string procNetCurrent = Bash.Run("cat /proc/net/dev | grep eth1");
